@@ -64,7 +64,7 @@ else
 KSU_KERNEL_DIR := $(src)
 endif
 
-ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include
+ccflags-y += -I$(KSU_KERNEL_DIR) -iquote $(KSU_KERNEL_DIR)/include
 
 obj-$(CONFIG_KSU) += kernelsu.o
 
@@ -107,6 +107,14 @@ ifdef KSU_VERSION_OVERRIDE
 KSU_VERSION := $(KSU_VERSION_OVERRIDE)
 $(info -- KernelSU-Next version override: $(KSU_VERSION))
 endif
+# blueline: never report less than the recorded release baseline. A shallow
+# submodule, source archive or non-git tree otherwise yields a tiny commit
+# count (or the "1" fallback), so the kernel would report a bogus version
+# instead of the release it matches.
+include $(MDIR)version.mk
+ifndef KSU_VERSION_OVERRIDE
+KSU_VERSION := $(shell if [ "$(KSU_VERSION)" -ge "$(KSU_VERSION_BASE)" ] 2>/dev/null; then echo "$(KSU_VERSION)"; else echo "$(KSU_VERSION_BASE)"; fi)
+endif
 ccflags-y += -DKSU_VERSION=$(KSU_VERSION)
 
 ifdef KSU_GIT_VERSION_VALID
@@ -117,6 +125,7 @@ KSU_VERSION_TAG_FALLBACK := v0.0.1
 KSU_VERSION_TAG=$(KSU_VERSION_TAG_FALLBACK)
 endif
 
+KSU_VERSION_TAG := $(KSU_VERSION_TAG_BASE)
 ifdef KSU_VERSION_TAG_OVERRIDE
 KSU_VERSION_TAG := $(KSU_VERSION_TAG_OVERRIDE)
 endif
@@ -216,10 +225,16 @@ $(shell sed -i '/^extern void __init mnt_init/a int path_umount(struct path *pat
 $(info -- KSU_NEXT: adding 'int path_umount(struct path *path, int flags);' to $(srctree)/fs/internal.h)
 endif
 
+# struct seccomp is embedded in task_struct: growing it while the kernel is
+# already compiling can leave objects built against two different layouts.
+# KSU only touches filter_count on trees that dropped put_seccomp_filter(), so
+# patch it only there (Linux 4.9 keeps put_seccomp_filter() and never needs it).
+ifneq ($(shell grep -wq "put_seccomp_filter" $(srctree)/kernel/seccomp.c $(srctree)/include/linux/seccomp.h; echo $$?),0)
 ifneq ($(shell grep -q "atomic_t filter_count;" $(srctree)/include/linux/seccomp.h; echo $$?),0)
 $(info -- KSU_NEXT: patching struct seccomp for filter_count)
 $(shell sed -i '/int mode;/a\	atomic_t filter_count;' $(srctree)/include/linux/seccomp.h)
 $(shell sed -i '/#include <linux\/thread_info.h>/a\#include <linux/atomic.h>' $(srctree)/include/linux/seccomp.h)
+endif
 endif
 
 # security/selinux backports
